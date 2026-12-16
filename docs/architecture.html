@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+  <meta charset="utf-8">
+  <script>document.documentElement.classList.replace('no-js', 'js')</script>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>hood-traders architecture</title>
+  <meta name="description" content="The observe → decide → simulate → risk-check → execute → journal pipeline behind every hood-traders agent, traced step by step, plus the full risk-rails table and paper-vs-live guarantees.">
+  <link rel="canonical" href="https://nirholas.github.io/robinhood-chain-trading-bot/architecture.html">
+  <meta property="og:title" content="hood-traders architecture">
+  <meta property="og:description" content="The observe → decide → simulate → risk-check → execute → journal pipeline behind every hood-traders agent, traced step by step.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://nirholas.github.io/robinhood-chain-trading-bot/architecture.html">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="hood-traders architecture">
+  <meta name="twitter:description" content="The observe → decide → simulate → risk-check → execute → journal pipeline, traced step by step.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2032%2032'%3E%3Crect%20width%3D'32'%20height%3D'32'%20fill%3D'%230a0a0a'%2F%3E%3Cpath%20d%3D'M7%2C10L15%2C16L7%2C22'%20stroke%3D'%23f2f2f2'%20stroke-width%3D'3'%20fill%3D'none'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%2F%3E%3Crect%20x%3D'18'%20y%3D'19'%20width%3D'9'%20height%3D'3'%20fill%3D'%23f2f2f2'%2F%3E%3C%2Fsvg%3E">
+  <link rel="stylesheet" href="terminal.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareSourceCode",
+    "name": "hood-traders",
+    "description": "The observe, decide, simulate, risk-check, execute, journal pipeline behind every hood-traders trading agent on Robinhood Chain.",
+    "url": "https://nirholas.github.io/robinhood-chain-trading-bot/architecture.html",
+    "codeRepository": "https://github.com/nirholas/robinhood-chain-trading-bot",
+    "programmingLanguage": "TypeScript",
+    "runtimePlatform": "Node.js",
+    "license": "https://github.com/nirholas/robinhood-chain-trading-bot/blob/main/LICENSE",
+    "author": { "@type": "Person", "name": "nirholas", "url": "https://x.com/nichxbt" }
+  }
+  </script>
+</head>
+<body>
+  <nav class="tabline" aria-label="Pages">
+    <span class="tabline__brand"><span class="prompt">~/</span>hood-traders</span>
+    <div class="tabline__pages">
+      <a href="index.html">index</a>
+      <a href="architecture.html" aria-current="page">architecture</a>
+      <a href="strategies.html">strategies</a>
+      <a href="quickstart.html">quickstart</a>
+    </div>
+    <a class="gh" href="https://github.com/nirholas/robinhood-chain-trading-bot" target="_blank" rel="noopener">github ↗</a>
+  </nav>
+
+  <section class="tickertape" aria-label="Live Robinhood Chain mainnet data">
+    <span class="tickertape__label">live//</span>
+    <div class="tickertape__viewport">
+      <div class="tickertape__track" id="ticker-track">
+        <span class="tickertape__item">connecting to rpc.mainnet.chain.robinhood.com… (requires JavaScript)</span>
+      </div>
+    </div>
+  </section>
+
+  <div class="wrap">
+    <h1>Architecture</h1>
+    <p class="lede">
+      An agent is a strategy plugged into a fixed pipeline. The strategy only ever proposes,
+      every risk cap is enforced by the agent, after simulation, before anything executes. A
+      strategy cannot skip the gate, in paper mode or live.
+    </p>
+
+    <h2>The pipeline</h2>
+    <p>Read top to bottom, like a trace. Six stages, every tick, no shortcuts.</p>
+
+    <div class="trace-controls">
+      <button id="replay-trace" type="button">▸ replay trace</button>
+      <span class="hint">re-plays the six stages below in sequence</span>
+    </div>
+
+    <div class="trace" id="trace">
+      <div class="trace-step" data-step="1">
+        <div class="trace-step__num">01</div>
+        <div class="trace-step__body">
+          <h3>Observe: <code>Market</code> (<code>src/framework/market.ts</code>)</h3>
+          <p>
+            Every number a strategy sees comes from a live RPC call through the <code>hoodchain</code>
+            SDK: Chainlink <code>latestRoundData()</code> for Stock Token quotes, Uniswap v3
+            <code>QuoterV2</code> simulated calls for spot prices, and the live sequencer/log
+            watchers for new launches. Nothing here is cached beyond a few seconds (ETH/USD, 30s)
+            and nothing is fabricated; nulls propagate instead of invented numbers.
+          </p>
+        </div>
+      </div>
+      <div class="trace-step" data-step="2">
+        <div class="trace-step__num">02</div>
+        <div class="trace-step__body">
+          <h3>Decide: <code>Strategy.tick()</code></h3>
+          <p>
+            Pure function of the current market view and open positions to a <code>Decision</code>:
+            a list of <code>Intent</code>s (buy/sell proposals) and <code>Alert</code>s. Strategies
+            never touch the wallet, the risk engine, or the journal directly; they cannot.
+          </p>
+        </div>
+      </div>
+      <div class="trace-step" data-step="3">
+        <div class="trace-step__num">03</div>
+        <div class="trace-step__body">
+          <h3>Simulate: a real <code>eth_call</code></h3>
+          <p>
+            Every intent is re-quoted against live liquidity via <code>QuoterV2</code> before
+            anything else happens. This is a real simulation against the current pool state, the
+            same call type Uniswap's own frontend uses, not a cached or stale price.
+          </p>
+        </div>
+      </div>
+      <div class="trace-step" data-step="4">
+        <div class="trace-step__num">04</div>
+        <div class="trace-step__body">
+          <h3>Risk-check: <code>RiskEngine.check()</code> (fails CLOSED)</h3>
+          <p>
+            Kill switch → zero/negative amount → cooldown → slippage bound → position cap → agent
+            daily cap → fleet daily cap, in that order, so the journaled refusal reason is always
+            the most specific true one. Any check the engine cannot satisfy refuses the trade,
+            there is no default-allow path. See the risk rails table below.
+          </p>
+        </div>
+      </div>
+      <div class="trace-step" data-step="5">
+        <div class="trace-step__num">05</div>
+        <div class="trace-step__body">
+          <h3>Execute</h3>
+          <p>
+            <strong>Paper:</strong> the simulated fill is recorded as the trade: same code path,
+            same accounting, no signature. <strong>Live:</strong> <code>buildSwapTx</code> →
+            <code>ensureApproval</code> → <code>sendTransaction</code> → wait for receipt, using
+            <code>hoodchain</code>'s router-flavor-aware swap builder (mainnet SwapRouter02 vs.
+            testnet's classic SwapRouter).
+          </p>
+        </div>
+      </div>
+      <div class="trace-step" data-step="6">
+        <div class="trace-step__num">06</div>
+        <div class="trace-step__body">
+          <h3>Journal: SQLite (<code>src/framework/journal.ts</code>)</h3>
+          <p>
+            Every trade AND every refusal is written, with the strategy's reason string, the risk
+            verdict, and an equity mark. bigints are stored as decimal TEXT (SQLite's native
+            integer is 64-bit signed; token amounts routinely exceed that). The dashboard reads
+            straight from this table; nothing is held only in memory.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <hr class="rule" aria-hidden="true">
+
+    <h2 id="risk-rails">Risk rails</h2>
+    <p>Every rail applies identically in paper and live mode. Sells are exempt from the position/spend caps: they reduce risk, and refusing a de-risking sell because of a spend cap would trap an agent in a losing position.</p>
+    <table class="risk-table">
+      <thead><tr><th>Rail</th><th>Env var</th><th>Enforced where</th></tr></thead>
+      <tbody>
+        <tr><td>Per-position cap</td><td><code>AGENT_MAX_POSITION_USDG</code></td><td>Before any buy, projected position value must stay under the cap</td></tr>
+        <tr><td>Per-agent daily spend cap</td><td><code>AGENT_MAX_DAILY_SPEND_USDG</code></td><td>Before any buy, UTC-day rolling spend</td></tr>
+        <tr><td>Fleet-wide daily spend cap</td><td><code>FLEET_MAX_DAILY_SPEND_USDG</code></td><td>Before any buy, across every agent</td></tr>
+        <tr><td>Slippage bound</td><td><code>AGENT_MAX_SLIPPAGE_BPS</code></td><td>Every order, buy or sell</td></tr>
+        <tr><td>Cooldown</td><td><code>AGENT_COOLDOWN_SECONDS</code></td><td>Every order, buy or sell</td></tr>
+        <tr><td>Kill switch</td><td><code>KILL_FILE</code> / SIGINT / <code>POST /api/kill</code></td><td>Every order; halts new risk immediately, never force-sells</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="paper-vs-live">Paper vs. live</h2>
+    <p>
+      Paper mode runs the <em>identical</em> pipeline against <em>identical</em> live data. The
+      only difference is step 5: paper records the QuoterV2-simulated fill as the trade, live
+      signs and broadcasts it. This means a strategy validated in paper mode behaves the same way
+      in live mode, modulo real-world slippage/MEV the simulation can't see. Live mode requires
+      <strong>both</strong> <code>HOOD_TRADERS_LIVE=1</code> <strong>and</strong> a valid
+      <code>ROBINHOOD_CHAIN_PRIVATE_KEY</code>; missing either falls back to paper, so there is no
+      accidental-live path.
+    </p>
+
+    <h2 id="why-not-hoodkit">Why hoodchain directly and not hoodkit</h2>
+    <p>
+      <code>hood-traders</code> talks to <code>hoodchain</code> (the core SDK) directly through
+      <code>src/framework/market.ts</code>. <code>hoodkit</code>, the advanced wrapper package, is
+      published on npm now but this fleet does not use it. <code>market.ts</code> is a thin adapter
+      and the only place a <code>hoodkit</code> swap-in would touch.
+    </p>
+
+    <footer class="footer">
+      <span>hood-traders · Robinhood Chain autonomous trading fleet</span>
+      <span>Built by <a href="https://x.com/nichxbt" target="_blank" rel="noopener">nirholas</a> · <a href="https://three.ws" target="_blank" rel="noopener">three.ws</a></span>
+    </footer>
+  </div>
+
+  <div class="cmdbar" role="presentation">
+    <span class="cmdbar__prompt" aria-hidden="true">:</span>
+    <input id="cmdbar-input" class="cmdbar__input" type="text" role="combobox" aria-expanded="false" aria-controls="cmdbar-listbox" aria-autocomplete="list" aria-label="Jump to a page or section" autocomplete="off" spellcheck="false" placeholder="jump to&hellip; try &quot;arch&quot;, &quot;llm&quot;, &quot;quick&quot;">
+    <span id="cmdbar-status" class="cmdbar__status" aria-live="polite"></span>
+    <span class="cmdbar__hint">/ or : focus · ↑↓ Enter · Esc</span>
+  </div>
+  <ul id="cmdbar-listbox" class="cmdbar__listbox" role="listbox" aria-label="Matching sections" hidden></ul>
+
+  <script src="live-ticker.js" type="module"></script>
+  <script src="command-bar.js" type="module"></script>
+  <script type="module">
+    // Trace replay: a decorative, purely client-side re-play of the six
+    // pipeline stages above. It does not measure or claim any real timing;
+    // it is a reading aid, not a benchmark. Base state (no JS) is simply the
+    // six stages laid out in document order.
+    const btn = document.getElementById('replay-trace')
+    const steps = Array.from(document.querySelectorAll('.trace-step'))
+    let running = false
+
+    async function replay() {
+      if (running) return
+      running = true
+      btn.disabled = true
+      steps.forEach((s) => s.classList.add('is-pending'))
+      for (const step of steps) {
+        await new Promise((r) => setTimeout(r, 260))
+        step.classList.remove('is-pending')
+      }
+      btn.disabled = false
+      running = false
+    }
+
+    btn.addEventListener('click', replay)
+  </script>
+</body>
+</html>
